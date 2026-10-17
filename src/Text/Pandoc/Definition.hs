@@ -84,6 +84,7 @@ module Text.Pandoc.Definition ( Pandoc(..)
                               , Citation(..)
                               , CitationMode(..)
                               , pandocTypesVersion
+                              , decodePandoc
                               ) where
 
 import Data.Generics (Data)
@@ -91,7 +92,15 @@ import Data.Ord (comparing)
 import Data.Aeson
 import Data.Aeson.TH (deriveJSON)
 import qualified Data.Aeson.Types as Aeson
+import qualified Data.Aeson.Key as K
+import Data.Aeson.Encoding (pair)
+import Data.Aeson.Decoding.ByteString.Lazy (lbsToTokens)
+import Data.Aeson.Decoding.Tokens (Tokens(..), TkArray(..), TkRecord(..),
+                                   Lit(..), Number(..))
+import qualified Data.ByteString.Lazy as BL
+import Control.Monad (unless)
 import qualified Data.Map as M
+import qualified Data.HashMap.Strict.InsOrd as OM
 import Data.Text (Text)
 import qualified Data.Text as T
 import GHC.Generics (Generic)
@@ -112,18 +121,19 @@ instance Monoid Pandoc where
   mappend = (<>)
 
 -- | Metadata for the document:  title, authors, date.
-newtype Meta = Meta { unMeta :: M.Map Text MetaValue }
+-- Fields are kept in the order in which they were added.
+newtype Meta = Meta { unMeta :: OM.InsOrdHashMap Text MetaValue }
                deriving (Eq, Ord, Show, Read, Data, Generic)
 
 instance Semigroup Meta where
-  (Meta m1) <> (Meta m2) = Meta (M.union m2 m1)
-  -- note: M.union is left-biased, so if there are fields in both m2
-  -- and m1, m2 wins.
+  (Meta m1) <> (Meta m2) = Meta (OM.unionWith (\_ v2 -> v2) m1 m2)
+  -- note: if there are fields in both m1 and m2, m2's value wins,
+  -- but the field keeps its position in m1.
 instance Monoid Meta where
-  mempty = Meta M.empty
+  mempty = Meta OM.empty
   mappend = (<>)
 
-data MetaValue = MetaMap (M.Map Text MetaValue)
+data MetaValue = MetaMap (OM.InsOrdHashMap Text MetaValue)
                | MetaList [MetaValue]
                | MetaBool Bool
                | MetaString Text
@@ -132,16 +142,16 @@ data MetaValue = MetaMap (M.Map Text MetaValue)
                deriving (Eq, Ord, Show, Read, Data, Generic)
 
 nullMeta :: Meta
-nullMeta = Meta M.empty
+nullMeta = Meta OM.empty
 
 isNullMeta :: Meta -> Bool
-isNullMeta (Meta m) = M.null m
+isNullMeta (Meta m) = OM.null m
 
 -- Helper functions to extract metadata
 
 -- | Retrieve the metadata value for a given @key@.
 lookupMeta :: Text -> Meta -> Maybe MetaValue
-lookupMeta key (Meta m) = M.lookup key m
+lookupMeta key (Meta m) = OM.lookup key m
 
 -- | Extract document title from metadata; works just like the old @docTitle@.
 docTitle :: Meta -> [Inline]
@@ -391,8 +401,7 @@ $(let jsonOpts = defaultOptions
         , sumEncoding = TaggedObject { tagFieldName = "t", contentsFieldName = "c" }
         }
   in concat <$> traverse (deriveJSON jsonOpts)
-     [ ''MetaValue
-     , ''CitationMode
+     [ ''CitationMode
      , ''Citation
      , ''QuoteType
      , ''MathType
@@ -410,12 +419,67 @@ $(let jsonOpts = defaultOptions
      , ''Block
      ])
 
-instance FromJSON Meta where
-  parseJSON = fmap Meta . parseJSON
-instance ToJSON Meta where
-  toJSON (Meta m) = toJSON m
-  toEncoding (Meta m) = toEncoding m
+-- The instances for 'Meta' and 'MetaValue' are defined by hand, so that
+-- metadata fields are encoded in order, as a JSON object.  (The
+-- instances for 'OM.InsOrdHashMap' would encode a map as an array of
+-- key/value pairs.)  Decoding with 'parseJSON'
+-- cannot preserve the order of fields given as an object, because
+-- aeson's 'Object' does not record the order of its keys; so an array
+-- of key/value pairs is also accepted.  This is what 'decodePandoc'
+-- uses to preserve the order of metadata fields.
 
+metaFieldsToJSON :: OM.InsOrdHashMap Text MetaValue -> Value
+metaFieldsToJSON m = object [K.fromText k .= v | (k, v) <- OM.toList m]
+
+metaFieldsToEncoding :: OM.InsOrdHashMap Text MetaValue -> Encoding
+metaFieldsToEncoding m =
+  pairs $ mconcat [K.fromText k .= v | (k, v) <- OM.toList m]
+
+parseMetaFields :: Value -> Aeson.Parser (OM.InsOrdHashMap Text MetaValue)
+parseMetaFields v@(Array _) = OM.fromList <$> parseJSON v
+parseMetaFields v = OM.fromList . M.toList <$> parseJSON v
+
+instance FromJSON Meta where
+  parseJSON = fmap Meta . parseMetaFields
+instance ToJSON Meta where
+  toJSON (Meta m) = metaFieldsToJSON m
+  toEncoding (Meta m) = metaFieldsToEncoding m
+
+instance FromJSON MetaValue where
+  parseJSON = withObject "MetaValue" $ \o -> do
+    t <- o .: "t"
+    case t :: Text of
+      "MetaMap"     -> MetaMap <$> (o .: "c" >>= parseMetaFields)
+      "MetaList"    -> MetaList <$> o .: "c"
+      "MetaBool"    -> MetaBool <$> o .: "c"
+      "MetaString"  -> MetaString <$> o .: "c"
+      "MetaInlines" -> MetaInlines <$> o .: "c"
+      "MetaBlocks"  -> MetaBlocks <$> o .: "c"
+      _ -> fail $ "Unknown MetaValue constructor " ++ T.unpack t
+instance ToJSON MetaValue where
+  toJSON mv = object ["t" .= t, "c" .= c]
+    where
+      (t, c) = case mv of
+        MetaMap m      -> ("MetaMap" :: Text, metaFieldsToJSON m)
+        MetaList xs    -> ("MetaList", toJSON xs)
+        MetaBool b     -> ("MetaBool", toJSON b)
+        MetaString s   -> ("MetaString", toJSON s)
+        MetaInlines xs -> ("MetaInlines", toJSON xs)
+        MetaBlocks xs  -> ("MetaBlocks", toJSON xs)
+  toEncoding mv = pairs $ ("t" .= t) <> pair "c" c
+    where
+      (t, c) = case mv of
+        MetaMap m      -> ("MetaMap" :: Text, metaFieldsToEncoding m)
+        MetaList xs    -> ("MetaList", toEncoding xs)
+        MetaBool b     -> ("MetaBool", toEncoding b)
+        MetaString s   -> ("MetaString", toEncoding s)
+        MetaInlines xs -> ("MetaInlines", toEncoding xs)
+        MetaBlocks xs  -> ("MetaBlocks", toEncoding xs)
+
+-- | Note that decoding a 'Pandoc' with aeson's 'decode' or 'eitherDecode'
+-- will not preserve the order of metadata fields, because aeson's 'Object'
+-- does not record the order of its keys.  Use 'decodePandoc' instead
+-- if the order matters.
 instance FromJSON Pandoc where
   parseJSON (Object v) = do
     mbJVersion <- v .:? "pandoc-api-version" :: Aeson.Parser (Maybe [Int])
@@ -473,3 +537,92 @@ instance NFData Pandoc
 
 pandocTypesVersion :: Version
 pandocTypesVersion = version
+
+-- | Decode a 'Pandoc' document from JSON, preserving the order of
+-- metadata fields.  (Decoding with aeson's 'decode' cannot preserve
+-- this order, because aeson's 'Object' does not record the order of
+-- its keys.)  The JSON is parsed into a tree that keeps keys in order;
+-- objects representing metadata maps are then converted to arrays of
+-- key/value pairs before the usual 'FromJSON' instances are applied.
+decodePandoc :: BL.ByteString -> Either String Pandoc
+decodePandoc bs = do
+  (ov, rest) <- tokensToOValue (lbsToTokens bs)
+  unless (BL.all isJSONSpace rest) $
+    Left "Unexpected data after the JSON document"
+  either (\(path, msg) -> Left (Aeson.formatError path msg)) Right $
+    Aeson.iparseEither parseJSON (pandocToValue ov)
+ where
+  isJSONSpace w = w == 32 || w == 10 || w == 13 || w == 9
+
+-- | A JSON value whose objects keep their keys in order.
+data OValue = OObject [(Key, OValue)]
+            | OArray [OValue]
+            | OLeaf Value
+
+tokensToOValue :: Tokens k String -> Either String (OValue, k)
+tokensToOValue toks =
+  case toks of
+    TkLit LitNull k  -> Right (OLeaf Null, k)
+    TkLit LitTrue k  -> Right (OLeaf (Bool True), k)
+    TkLit LitFalse k -> Right (OLeaf (Bool False), k)
+    TkText t k       -> Right (OLeaf (String t), k)
+    TkNumber n k     -> Right (OLeaf (Number (toScientific n)), k)
+    TkArrayOpen arr  -> arrayToOValue [] arr
+    TkRecordOpen rec -> recordToOValue [] rec
+    TkErr e          -> Left e
+ where
+  toScientific (NumInteger i)    = fromInteger i
+  toScientific (NumDecimal x)    = x
+  toScientific (NumScientific x) = x
+
+arrayToOValue :: [OValue] -> TkArray k String -> Either String (OValue, k)
+arrayToOValue acc arr =
+  case arr of
+    TkItem toks -> do
+      (v, rest) <- tokensToOValue toks
+      arrayToOValue (v : acc) rest
+    TkArrayEnd k -> Right (OArray (reverse acc), k)
+    TkArrayErr e -> Left e
+
+recordToOValue :: [(Key, OValue)] -> TkRecord k String -> Either String (OValue, k)
+recordToOValue acc rec =
+  case rec of
+    TkPair key toks -> do
+      (v, rest) <- tokensToOValue toks
+      recordToOValue ((key, v) : acc) rest
+    TkRecordEnd k -> Right (OObject (reverse acc), k)
+    TkRecordErr e -> Left e
+
+-- | Convert to an ordinary 'Value', unchanged.
+oValueToValue :: OValue -> Value
+oValueToValue (OObject kvs) = object [(k, oValueToValue v) | (k, v) <- kvs]
+oValueToValue (OArray vs)   = toJSON (map oValueToValue vs)
+oValueToValue (OLeaf v)     = v
+
+-- | Convert a serialized 'Pandoc' document, turning its metadata maps
+-- into arrays of key/value pairs.
+pandocToValue :: OValue -> Value
+pandocToValue (OObject kvs) =
+  object [ (k, if k == "meta" then metaMapToValue v else oValueToValue v)
+         | (k, v) <- kvs ]
+pandocToValue v = oValueToValue v
+
+metaMapToValue :: OValue -> Value
+metaMapToValue (OObject kvs) =
+  toJSON [toJSON [String (K.toText k), metaValueToValue v] | (k, v) <- kvs]
+metaMapToValue v = oValueToValue v
+
+-- | Convert a serialized 'MetaValue', handling metadata maps nested in
+-- @MetaMap@ and @MetaList@ values.
+metaValueToValue :: OValue -> Value
+metaValueToValue (OObject kvs) =
+  case lookup "t" kvs of
+    Just (OLeaf (String "MetaMap"))  -> withContents metaMapToValue
+    Just (OLeaf (String "MetaList")) -> withContents metaListToValue
+    _ -> oValueToValue (OObject kvs)
+ where
+  withContents f =
+    object [ (k, if k == "c" then f v else oValueToValue v) | (k, v) <- kvs ]
+  metaListToValue (OArray vs) = toJSON (map metaValueToValue vs)
+  metaListToValue v = oValueToValue v
+metaValueToValue v = oValueToValue v

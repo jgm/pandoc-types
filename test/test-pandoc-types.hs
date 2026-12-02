@@ -9,11 +9,10 @@ import Text.Pandoc.Builder (singleton, plain, text, simpleTable, table, emptyCel
 import qualified Text.Pandoc.Builder as Builder
 import Data.Generics
 import Data.List (tails)
-import Test.HUnit (Assertion, assertEqual, assertFailure)
 import Data.Aeson (FromJSON, ToJSON, encode, decode)
-import Test.Framework
-import Test.Framework.Providers.QuickCheck2 (testProperty)
-import Test.Framework.Providers.HUnit (testCase)
+import Test.Tasty (TestTree, defaultMain, testGroup)
+import Test.Tasty.QuickCheck (testProperty)
+import Test.Tasty.HUnit (Assertion, assertEqual, assertFailure, testCase)
 import Test.QuickCheck (forAll, choose, Property, Arbitrary, Testable, arbitrary, Gen)
 import qualified Data.HashMap.Strict.InsOrd as OM
 import Data.Text (Text)
@@ -133,7 +132,7 @@ testDecode (doc, j) =
 testEncodeDecode :: (Show a, Eq a, ToJSON a, FromJSON a)
                  => String
                  -> (a, ByteString)
-                 -> Test
+                 -> TestTree
 testEncodeDecode msg pair = testGroup msg [ testCase "Encoding" $ testEncode pair
                                           , testCase "Decoding" $ testDecode pair
                                           ]
@@ -485,7 +484,7 @@ t_div = ( Div ("id", ["kls"], [("k1", "v1"), ("k2", "v2")]) [Para [Str "Hello"]]
 -- cells in order to avoid syntax errors after conversion, see
 -- jgm/pandoc#4059.
 -- This may change as the table representation changes.
-t_tableSan :: Test
+t_tableSan :: TestTree
 t_tableSan = testCase "table sanitisation" assertion
              where assertion = assertEqual err expected generated
                    err = "sanitisation error"
@@ -640,7 +639,7 @@ p_tableNormFootRowWidth = testRowCorrectWidth normalizeTableFoot tfproj
   where
     tfproj (TableFoot _ r) = r
 
-t_tableNormExample :: Test
+t_tableNormExample :: TestTree
 t_tableNormExample = testCase "table normalization example" assertion
   where
     assertion = assertEqual "normalization error" expected generated
@@ -692,7 +691,7 @@ p_figureRepresentation = forAll (arbitrary :: Gen [Inline]) $ \figureCaption ->
          (Caption Nothing [Plain figureCaption | not (null figureCaption)])
          [Plain [Image ("test", [], []) mempty ("url", "title") ]]]
 
-tests :: [Test]
+tests :: [TestTree]
 tests =
   [ testGroup "Walk"
     [ testProperty "p_walk inlineTrans" (p_walk inlineTrans)
@@ -805,5 +804,5 @@ tests =
 
 
 main :: IO ()
-main = defaultMain tests
+main = defaultMain $ testGroup "pandoc-types" tests
 

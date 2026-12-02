@@ -4,9 +4,9 @@
     The fields of `Meta` and `MetaMap` are now an
     `InsOrdHashMap Text MetaValue` (from `Data.HashMap.Strict.InsOrd`
     in insert-ordered-containers), which keeps the
-    fields in the order in which they were added.  (Previously they
-    were a `Map Text MetaValue`, which sorts its keys.)  Note that `Eq`
-    and `Ord` take the order of the fields into account.
+    fields in the order in which they were added. The JSON
+    serialization is unchanged, so external tools do not need
+    to change as a result of this API change.
 
   * The `Semigroup` instance for `Meta`: if a field is in both, the
     value from the second still wins, but the field keeps its position
@@ -23,11 +23,27 @@
 
   * Text.Pandoc.Definition: add `decodePandoc`, which decodes a
     `Pandoc` document from JSON while preserving the order of metadata
-    fields.  (Decoding with aeson's `decode` cannot preserve it,
+    fields.  [API change] (Decoding with aeson's `decode` cannot preserve it,
     because aeson's `Object` does not record the order of its keys.)
     `toJSONFilter` now uses `decodePandoc`.
 
   * Depend on insert-ordered-containers.  Require aeson >= 2.2.
+
+  * Add `Walkable [Inline] Inlines` and` Walkable [Block] Blocks`
+    instances (#89). Previously, walking an `Inlines` or `Blocks` with a
+    function on lists used the generic instance for `Traversable`
+    structures, which applies the function only to lists nested inside
+    the elements, and not to the top-level sequence. So, for example,
+    a function that merges adjacent links behaved differently on
+    Inlines than on `[Inline]`. This is a behavior change: code that
+    walks or queries `Inlines` or `Blocks` with a list function will now
+    also see the top-level list.
+
+  * Add tests for walking and querying `Many` with list functions.
+
+  * Use tasty instead of test-framework for tests.
+
+  * Remove vestigial Setup.hs.
 
 [1.23.1.2]
 

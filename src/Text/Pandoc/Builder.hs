@@ -185,6 +185,7 @@ module Text.Pandoc.Builder ( module Text.Pandoc.Definition
                            )
 where
 import Text.Pandoc.Definition
+import Text.Pandoc.Walk (Walkable(..))
 import Data.String
 import qualified Data.Map as M
 import qualified Data.HashMap.Strict.InsOrd as OM
@@ -250,6 +251,17 @@ instance Monoid Inlines where
 
 instance IsString Inlines where
    fromString = text . T.pack
+
+-- These override the generic instance for Traversable structures,
+-- which would apply the function only to lists nested inside the
+-- elements, and not to the top-level sequence.
+instance {-# OVERLAPPING #-} Walkable [Inline] Inlines where
+  walkM f = fmap fromList . walkM f . toList
+  query f = query f . toList
+
+instance {-# OVERLAPPING #-} Walkable [Block] Blocks where
+  walkM f = fmap fromList . walkM f . toList
+  query f = query f . toList
 
 -- | Trim leading and trailing spaces and softbreaks from an Inlines.
 trimInlines :: Inlines -> Inlines

@@ -96,6 +96,17 @@ metaValueQuery _ = ""
 metaQuery :: Meta -> Monoid.Sum Int
 metaQuery (Meta metamap) = Monoid.Sum $ OM.size metamap
 
+-- | Walking a 'Many' gives the same result as walking the list,
+-- including at the top level (#89).
+p_walkMany :: (Eq a, Walkable [a] [a], Walkable [a] (Builder.Many a))
+           => ([a] -> [a]) -> [a] -> Bool
+p_walkMany f xs =
+  walk f (Builder.fromList xs) == Builder.fromList (walk f xs)
+
+p_queryMany :: (Walkable [a] [a], Walkable [a] (Builder.Many a))
+            => ([a] -> Monoid.Sum Int) -> [a] -> Bool
+p_queryMany f xs = query f (Builder.fromList xs) == query f xs
+
 prop_roundtrip :: Pandoc -> Bool
 prop_roundtrip doc = case decodePandoc $ encode doc of
   Right doc' -> doc == doc'
@@ -706,6 +717,12 @@ tests =
     , testProperty "p_queryList inlinesQuery" (p_queryList inlinesQuery)
     , testProperty "p_walkList blocksTrans"  (p_walkList blocksTrans)
     , testProperty "p_queryList blocksQuery" (p_queryList blocksQuery)
+    , testProperty "p_walkMany reverse Inlines"
+        (p_walkMany (reverse :: [Inline] -> [Inline]))
+    , testProperty "p_walkMany reverse Blocks"
+        (p_walkMany (reverse :: [Block] -> [Block]))
+    , testProperty "p_queryMany inlinesQuery" (p_queryMany inlinesQuery)
+    , testProperty "p_queryMany blocksQuery" (p_queryMany blocksQuery)
     ]
   , testGroup "JSON"
     [ testGroup "encoding/decoding properties"

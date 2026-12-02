@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-import Criterion.Main (bench, defaultMain, nf)
+import Test.Tasty.Bench (bench, defaultMain, nf)
 import Text.Pandoc.Walk (walk)
 import Text.Pandoc.Builder
 import qualified Data.Text as T

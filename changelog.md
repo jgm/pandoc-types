@@ -43,6 +43,8 @@
 
   * Use tasty instead of test-framework for tests.
 
+  * Use tasty-bench instead of criterion for benchmarks.
+
   * Remove vestigial Setup.hs.
 
 [1.23.1.2]

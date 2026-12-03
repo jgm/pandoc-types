@@ -14,7 +14,7 @@ import Test.Tasty (TestTree, defaultMain, testGroup)
 import Test.Tasty.QuickCheck (testProperty)
 import Test.Tasty.HUnit (Assertion, assertEqual, assertFailure, testCase)
 import Test.QuickCheck (forAll, choose, Property, Arbitrary, Testable, arbitrary, Gen)
-import qualified Data.HashMap.Strict.InsOrd as OM
+import qualified Text.Pandoc.MetaFields as MF
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.String.QQ
@@ -73,7 +73,7 @@ metaValueTrans x = x
 
 metaTrans :: Meta -> Meta
 metaTrans (Meta metamap) =
-  Meta $ OM.fromList [(T.toUpper k, v) | (k, v) <- OM.toList metamap]
+  Meta $ MF.fromList [(T.toUpper k, v) | (k, v) <- MF.toList metamap]
 
 inlineQuery :: Inline -> Text
 inlineQuery (Str xs) = xs
@@ -94,7 +94,7 @@ metaValueQuery (MetaString xs) = xs
 metaValueQuery _ = ""
 
 metaQuery :: Meta -> Monoid.Sum Int
-metaQuery (Meta metamap) = Monoid.Sum $ OM.size metamap
+metaQuery (Meta metamap) = Monoid.Sum $ MF.size metamap
 
 -- | Walking a 'Many' gives the same result as walking the list,
 -- including at the top level (#89).
@@ -116,12 +116,12 @@ prop_roundtrip doc = case decodePandoc $ encode doc of
 -- including fields of nested maps.
 t_metaOrder :: Assertion
 t_metaOrder =
-  let nested = MetaMap $ OM.fromList [("z", MetaBool True), ("a", MetaBool False)]
-      doc = Pandoc (Meta $ OM.fromList
+  let nested = MetaMap $ MF.fromList [("z", MetaBool True), ("a", MetaBool False)]
+      doc = Pandoc (Meta $ MF.fromList
                      [ ("title", MetaString "T")
                      , ("author", MetaList [nested])
                      , ("abstract", nested) ]) []
-      keys (Pandoc (Meta m) _) = map fst (OM.toList m)
+      keys (Pandoc (Meta m) _) = map fst (MF.toList m)
   in case decodePandoc (encode doc) of
        Right doc' -> do
          assertEqual "top-level key order" (keys doc) (keys doc')
@@ -149,13 +149,13 @@ testEncodeDecode msg pair = testGroup msg [ testCase "Encoding" $ testEncode pai
                                           ]
 
 t_meta :: (Meta, ByteString)
-t_meta = ( Meta $ OM.fromList [("foo", MetaBool True)]
+t_meta = ( Meta $ MF.fromList [("foo", MetaBool True)]
          , [s|{"foo":{"t":"MetaBool","c":true}}|]
          )
 
 t_metamap :: (MetaValue, ByteString)
 t_metamap = ( MetaMap $
-              OM.fromList [("foo", MetaBool True)]
+              MF.fromList [("foo", MetaBool True)]
             , [s|{"t":"MetaMap","c":{"foo":{"t":"MetaBool","c":true}}}|]
             )
 

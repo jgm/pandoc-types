@@ -50,6 +50,7 @@ of documents.
 module Text.Pandoc.Definition ( Pandoc(..)
                               , Meta(..)
                               , MetaValue(..)
+                              , MetaFields
                               , nullMeta
                               , isNullMeta
                               , lookupMeta
@@ -99,8 +100,8 @@ import Data.Aeson.Decoding.Tokens (Tokens(..), TkArray(..), TkRecord(..),
                                    Lit(..), Number(..))
 import qualified Data.ByteString.Lazy as BL
 import Control.Monad (unless)
-import qualified Data.Map as M
-import qualified Data.HashMap.Strict.InsOrd as OM
+import Text.Pandoc.MetaFields (MetaFields)
+import qualified Text.Pandoc.MetaFields as MF
 import Data.Text (Text)
 import qualified Data.Text as T
 import GHC.Generics (Generic)
@@ -122,18 +123,18 @@ instance Monoid Pandoc where
 
 -- | Metadata for the document:  title, authors, date.
 -- Fields are kept in the order in which they were added.
-newtype Meta = Meta { unMeta :: OM.InsOrdHashMap Text MetaValue }
+newtype Meta = Meta { unMeta :: MetaFields MetaValue }
                deriving (Eq, Ord, Show, Read, Data, Generic)
 
 instance Semigroup Meta where
-  (Meta m1) <> (Meta m2) = Meta (OM.unionWith (\_ v2 -> v2) m1 m2)
+  (Meta m1) <> (Meta m2) = Meta (MF.unionWith (\_ v2 -> v2) m1 m2)
   -- note: if there are fields in both m1 and m2, m2's value wins,
   -- but the field keeps its position in m1.
 instance Monoid Meta where
-  mempty = Meta OM.empty
+  mempty = Meta MF.empty
   mappend = (<>)
 
-data MetaValue = MetaMap (OM.InsOrdHashMap Text MetaValue)
+data MetaValue = MetaMap (MetaFields MetaValue)
                | MetaList [MetaValue]
                | MetaBool Bool
                | MetaString Text
@@ -142,16 +143,16 @@ data MetaValue = MetaMap (OM.InsOrdHashMap Text MetaValue)
                deriving (Eq, Ord, Show, Read, Data, Generic)
 
 nullMeta :: Meta
-nullMeta = Meta OM.empty
+nullMeta = Meta MF.empty
 
 isNullMeta :: Meta -> Bool
-isNullMeta (Meta m) = OM.null m
+isNullMeta (Meta m) = MF.null m
 
 -- Helper functions to extract metadata
 
 -- | Retrieve the metadata value for a given @key@.
 lookupMeta :: Text -> Meta -> Maybe MetaValue
-lookupMeta key (Meta m) = OM.lookup key m
+lookupMeta key (Meta m) = MF.lookup key m
 
 -- | Extract document title from metadata; works just like the old @docTitle@.
 docTitle :: Meta -> [Inline]
@@ -419,37 +420,20 @@ $(let jsonOpts = defaultOptions
      , ''Block
      ])
 
--- The instances for 'Meta' and 'MetaValue' are defined by hand, so that
--- metadata fields are encoded in order, as a JSON object.  (The
--- instances for 'OM.InsOrdHashMap' would encode a map as an array of
--- key/value pairs.)  Decoding with 'parseJSON'
--- cannot preserve the order of fields given as an object, because
--- aeson's 'Object' does not record the order of its keys; so an array
--- of key/value pairs is also accepted.  This is what 'decodePandoc'
--- uses to preserve the order of metadata fields.
-
-metaFieldsToJSON :: OM.InsOrdHashMap Text MetaValue -> Value
-metaFieldsToJSON m = object [K.fromText k .= v | (k, v) <- OM.toList m]
-
-metaFieldsToEncoding :: OM.InsOrdHashMap Text MetaValue -> Encoding
-metaFieldsToEncoding m =
-  pairs $ mconcat [K.fromText k .= v | (k, v) <- OM.toList m]
-
-parseMetaFields :: Value -> Aeson.Parser (OM.InsOrdHashMap Text MetaValue)
-parseMetaFields v@(Array _) = OM.fromList <$> parseJSON v
-parseMetaFields v = OM.fromList . M.toList <$> parseJSON v
+-- 'Meta' and 'MetaMap' are encoded using the instances for
+-- 'MetaFields', which encode the fields in order, as a JSON object.
 
 instance FromJSON Meta where
-  parseJSON = fmap Meta . parseMetaFields
+  parseJSON = fmap Meta . parseJSON
 instance ToJSON Meta where
-  toJSON (Meta m) = metaFieldsToJSON m
-  toEncoding (Meta m) = metaFieldsToEncoding m
+  toJSON (Meta m) = toJSON m
+  toEncoding (Meta m) = toEncoding m
 
 instance FromJSON MetaValue where
   parseJSON = withObject "MetaValue" $ \o -> do
     t <- o .: "t"
     case t :: Text of
-      "MetaMap"     -> MetaMap <$> (o .: "c" >>= parseMetaFields)
+      "MetaMap"     -> MetaMap <$> o .: "c"
       "MetaList"    -> MetaList <$> o .: "c"
       "MetaBool"    -> MetaBool <$> o .: "c"
       "MetaString"  -> MetaString <$> o .: "c"
@@ -460,7 +444,7 @@ instance ToJSON MetaValue where
   toJSON mv = object ["t" .= t, "c" .= c]
     where
       (t, c) = case mv of
-        MetaMap m      -> ("MetaMap" :: Text, metaFieldsToJSON m)
+        MetaMap m      -> ("MetaMap" :: Text, toJSON m)
         MetaList xs    -> ("MetaList", toJSON xs)
         MetaBool b     -> ("MetaBool", toJSON b)
         MetaString s   -> ("MetaString", toJSON s)
@@ -469,7 +453,7 @@ instance ToJSON MetaValue where
   toEncoding mv = pairs $ ("t" .= t) <> pair "c" c
     where
       (t, c) = case mv of
-        MetaMap m      -> ("MetaMap" :: Text, metaFieldsToEncoding m)
+        MetaMap m      -> ("MetaMap" :: Text, toEncoding m)
         MetaList xs    -> ("MetaList", toEncoding xs)
         MetaBool b     -> ("MetaBool", toEncoding b)
         MetaString s   -> ("MetaString", toEncoding s)

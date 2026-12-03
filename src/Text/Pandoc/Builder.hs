@@ -62,7 +62,7 @@ Example of use (with @OverloadedStrings@ pragma):
 Isn't that nicer than writing the following?
 
 > import Text.Pandoc.Definition
-> import Data.Map (fromList)
+> import Text.Pandoc.MetaFields (fromList)
 >
 > myDoc :: Pandoc
 > myDoc = Pandoc (Meta {unMeta = fromList [("title",
@@ -188,7 +188,7 @@ import Text.Pandoc.Definition
 import Text.Pandoc.Walk (Walkable(..))
 import Data.String
 import qualified Data.Map as M
-import qualified Data.HashMap.Strict.InsOrd as OM
+import qualified Text.Pandoc.MetaFields as MF
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Sequence (Seq, (|>), viewr, viewl, ViewR(..), ViewL(..))
@@ -309,30 +309,27 @@ instance ToMetaValue a => ToMetaValue [a] where
   toMetaValue = MetaList . map toMetaValue
 
 instance ToMetaValue a => ToMetaValue (M.Map Text a) where
-  toMetaValue = MetaMap . OM.fromList . M.toList . M.map toMetaValue
+  toMetaValue = MetaMap . MF.fromList . M.toList . M.map toMetaValue
 
 instance ToMetaValue a => ToMetaValue (M.Map String a) where
-  toMetaValue = MetaMap . OM.fromList . M.toList . M.map toMetaValue . M.mapKeys T.pack
+  toMetaValue = MetaMap . MF.fromList . M.toList . M.map toMetaValue . M.mapKeys T.pack
 
-instance ToMetaValue a => ToMetaValue (OM.InsOrdHashMap Text a) where
+instance ToMetaValue a => ToMetaValue (MetaFields a) where
   toMetaValue = MetaMap . fmap toMetaValue
-
-instance ToMetaValue a => ToMetaValue (OM.InsOrdHashMap String a) where
-  toMetaValue = MetaMap . OM.fromList . map (\(k, v) -> (T.pack k, toMetaValue v)) . OM.toList
 
 class HasMeta a where
   setMeta :: ToMetaValue b => Text -> b -> a -> a
   deleteMeta :: Text -> a -> a
 
 instance HasMeta Meta where
-  setMeta key val (Meta ms) = Meta $ OM.insert key (toMetaValue val) ms
-  deleteMeta key (Meta ms) = Meta $ OM.delete key ms
+  setMeta key val (Meta ms) = Meta $ MF.insert key (toMetaValue val) ms
+  deleteMeta key (Meta ms) = Meta $ MF.delete key ms
 
 instance HasMeta Pandoc where
   setMeta key val (Pandoc (Meta ms) bs) =
-    Pandoc (Meta $ OM.insert key (toMetaValue val) ms) bs
+    Pandoc (Meta $ MF.insert key (toMetaValue val) ms) bs
   deleteMeta key (Pandoc (Meta ms) bs) =
-    Pandoc (Meta $ OM.delete key ms) bs
+    Pandoc (Meta $ MF.delete key ms) bs
 
 setTitle :: Inlines -> Pandoc -> Pandoc
 setTitle = setMeta "title"

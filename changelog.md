@@ -1,10 +1,14 @@
 [1.24]
 
   * Metadata fields now keep their order [API change].
-    The fields of `Meta` and `MetaMap` are now an
-    `InsOrdHashMap Text MetaValue` (from `Data.HashMap.Strict.InsOrd`
-    in insert-ordered-containers), which keeps the
-    fields in the order in which they were added. The JSON
+    The fields of `Meta` and `MetaMap` are now a
+    `MetaFields MetaValue`, which keeps the
+    fields in the order in which they were added.
+    `MetaFields` is an abstract type, defined in the new module
+    `Text.Pandoc.MetaFields`, which exports functions for working
+    with it (`lookup`, `insert`, `alter`, `fromList`, `toList`, etc.).
+    It is currently implemented using `InsOrdHashMap` from
+    insert-ordered-containers. The JSON
     serialization is unchanged, so external tools do not need
     to change as a result of this API change.
 
@@ -13,8 +17,8 @@
     from the first.
 
   * Text.Pandoc.Builder: `setMeta` keeps the position of an existing
-    field and adds a new field at the end.  Add `ToMetaValue` instances
-    for `InsOrdHashMap Text a` and `InsOrdHashMap String a`.
+    field and adds a new field at the end.  Add `ToMetaValue` instance
+    for `MetaFields a`.
 
   * JSON: metadata fields are encoded in order (the format is
     unchanged).  The `FromJSON` instances for `Meta` and `MetaValue`

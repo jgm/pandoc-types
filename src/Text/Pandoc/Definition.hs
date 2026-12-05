@@ -95,6 +95,7 @@ import Data.Aeson.TH (deriveJSON)
 import qualified Data.Aeson.Types as Aeson
 import qualified Data.Aeson.Key as K
 import Data.Aeson.Encoding (pair)
+import Data.Aeson.Decoding (toEitherValue)
 import Data.Aeson.Decoding.ByteString.Lazy (lbsToTokens)
 import Data.Aeson.Decoding.Tokens (Tokens(..), TkArray(..), TkRecord(..),
                                    Lit(..), Number(..))
@@ -466,22 +467,27 @@ instance ToJSON MetaValue where
 -- if the order matters.
 instance FromJSON Pandoc where
   parseJSON (Object v) = do
-    mbJVersion <- v .:? "pandoc-api-version" :: Aeson.Parser (Maybe [Int])
-    case mbJVersion of
-      Just jVersion  | x : y : _ <- jVersion
-                     , x' : y' : _ <- versionBranch pandocTypesVersion
-                     , x == x'
-                     , y == y' -> Pandoc <$> v .: "meta" <*> v .: "blocks"
-                     | otherwise ->
-                         fail $ mconcat [ "Incompatible API versions: "
-                                        , "encoded with "
-                                        , show jVersion
-                                        , " but attempted to decode with "
-                                        , show $ versionBranch pandocTypesVersion
-                                        , "."
-                                        ]
-      _ -> fail "JSON missing pandoc-api-version."
+    mbJVersion <- v .:? "pandoc-api-version"
+    mapM_ fail (versionError mbJVersion)
+    Pandoc <$> v .: "meta" <*> v .: "blocks"
   parseJSON _ = mempty
+
+-- | The error for a missing or incompatible @pandoc-api-version@, if any.
+versionError :: Maybe [Int] -> Maybe String
+versionError (Just jVersion)
+  | x : y : _ <- jVersion
+  , x' : y' : _ <- versionBranch pandocTypesVersion
+  , x == x'
+  , y == y' = Nothing
+  | otherwise = Just $ mconcat [ "Incompatible API versions: "
+                               , "encoded with "
+                               , show jVersion
+                               , " but attempted to decode with "
+                               , show $ versionBranch pandocTypesVersion
+                               , "."
+                               ]
+versionError Nothing = Just "JSON missing pandoc-api-version."
+
 instance ToJSON Pandoc where
   toJSON (Pandoc meta blks) =
     object [ "pandoc-api-version" .= versionBranch pandocTypesVersion
@@ -525,18 +531,85 @@ pandocTypesVersion = version
 -- | Decode a 'Pandoc' document from JSON, preserving the order of
 -- metadata fields.  (Decoding with aeson's 'decode' cannot preserve
 -- this order, because aeson's 'Object' does not record the order of
--- its keys.)  The JSON is parsed into a tree that keeps keys in order;
--- objects representing metadata maps are then converted to arrays of
--- key/value pairs before the usual 'FromJSON' instances are applied.
+-- its keys.)  The document is decoded one block at a time, so only
+-- the current block's JSON is held in memory.  Metadata is parsed into
+-- a tree that keeps keys in order, and its maps are converted to arrays
+-- of key/value pairs before the usual 'FromJSON' instances are applied.
 decodePandoc :: BL.ByteString -> Either String Pandoc
 decodePandoc bs = do
-  (ov, rest) <- tokensToOValue (lbsToTokens bs)
+  (result, rest) <- decodeTopLevel (lbsToTokens bs)
   unless (BL.all isJSONSpace rest) $
     Left "Unexpected data after the JSON document"
-  either (\(path, msg) -> Left (Aeson.formatError path msg)) Right $
-    Aeson.iparseEither parseJSON (pandocToValue ov)
+  either (\(path, msg) -> Left (Aeson.formatError path msg)) Right result
  where
   isJSONSpace w = w == 32 || w == 10 || w == 13 || w == 9
+
+-- | The top-level fields of a serialized 'Pandoc', each already parsed.
+data TopLevel = TopLevel
+  { tlVersion :: Maybe (Either (Aeson.JSONPath, String) (Maybe [Int]))
+  , tlMeta    :: Maybe (Either (Aeson.JSONPath, String) Meta)
+  , tlBlocks  :: Maybe (Either (Aeson.JSONPath, String) [Block])
+  }
+
+-- | Decode a serialized 'Pandoc'.  Syntax errors are returned at once;
+-- other errors are reported as the 'FromJSON' instance would report
+-- them, after the whole document has been read.
+decodeTopLevel :: Tokens k String
+               -> Either String (Either (Aeson.JSONPath, String) Pandoc, k)
+decodeTopLevel (TkRecordOpen record) = fields (TopLevel Nothing Nothing Nothing) record
+ where
+  fields tl rec =
+    case rec of
+      TkPair "pandoc-api-version" toks -> do
+        (v, rest) <- toEitherValue toks
+        fields tl{ tlVersion = Just (parseAt [Aeson.Key "pandoc-api-version"] v) } rest
+      TkPair "meta" toks -> do
+        (ov, rest) <- tokensToOValue toks
+        fields tl{ tlMeta = Just (parseAt [Aeson.Key "meta"] (metaMapToValue ov)) } rest
+      TkPair "blocks" (TkArrayOpen arr) -> do
+        (bs, rest) <- blockArray 0 [] arr
+        fields tl{ tlBlocks = Just bs } rest
+      TkPair "blocks" toks -> do
+        (v, rest) <- toEitherValue toks
+        fields tl{ tlBlocks = Just (parseAt [Aeson.Key "blocks"] v) } rest
+      TkPair _ toks -> do
+        (_, rest) <- toEitherValue toks
+        fields tl rest
+      TkRecordEnd k -> Right (assemble tl, k)
+      TkRecordErr e -> Left e
+  blockArray :: Int -> [Block] -> TkArray k' String
+             -> Either String (Either (Aeson.JSONPath, String) [Block], k')
+  blockArray i acc arr =
+    case arr of
+      TkItem toks -> do
+        (v, rest) <- toEitherValue toks
+        case parseAt [Aeson.Key "blocks", Aeson.Index i] v of
+          Left err -> do
+            k <- skipItems rest
+            Right (Left err, k)
+          Right b -> blockArray (i + 1) (b : acc) rest
+      TkArrayEnd k -> Right (Right (reverse acc), k)
+      TkArrayErr e -> Left e
+  skipItems arr =
+    case arr of
+      TkItem toks -> toEitherValue toks >>= skipItems . snd
+      TkArrayEnd k -> Right k
+      TkArrayErr e -> Left e
+  assemble tl = do
+    mbVersion <- maybe (Right Nothing) id (tlVersion tl)
+    mapM_ (\msg -> Left ([], msg)) (versionError mbVersion)
+    meta <- maybe (Left ([], "key \"meta\" not found")) id (tlMeta tl)
+    blocks <- maybe (Left ([], "key \"blocks\" not found")) id (tlBlocks tl)
+    Right (Pandoc meta blocks)
+decodeTopLevel toks = do
+  (v, k) <- toEitherValue toks
+  Right (Aeson.iparseEither parseJSON v, k)
+
+-- | Parse a value found at the given path.
+parseAt :: FromJSON a => Aeson.JSONPath -> Value
+        -> Either (Aeson.JSONPath, String) a
+parseAt path v =
+  either (\(p, msg) -> Left (path ++ p, msg)) Right (Aeson.iparseEither parseJSON v)
 
 -- | A JSON value whose objects keep their keys in order.
 data OValue = OObject [(Key, OValue)]
@@ -582,14 +655,6 @@ oValueToValue :: OValue -> Value
 oValueToValue (OObject kvs) = object [(k, oValueToValue v) | (k, v) <- kvs]
 oValueToValue (OArray vs)   = toJSON (map oValueToValue vs)
 oValueToValue (OLeaf v)     = v
-
--- | Convert a serialized 'Pandoc' document, turning its metadata maps
--- into arrays of key/value pairs.
-pandocToValue :: OValue -> Value
-pandocToValue (OObject kvs) =
-  object [ (k, if k == "meta" then metaMapToValue v else oValueToValue v)
-         | (k, v) <- kvs ]
-pandocToValue v = oValueToValue v
 
 metaMapToValue :: OValue -> Value
 metaMapToValue (OObject kvs) =

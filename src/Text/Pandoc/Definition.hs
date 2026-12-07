@@ -475,6 +475,10 @@ instance FromJSON Pandoc where
 -- | The error for a missing or incompatible @pandoc-api-version@, if any.
 versionError :: Maybe [Int] -> Maybe String
 versionError (Just jVersion)
+  | 1 : 23 : _ <- jVersion
+  , 1 : 24 : _ <- versionBranch pandocTypesVersion
+    = Nothing  -- 1.24's JSON format is compatible with 1.23's;
+               -- the only difference is that maps are read as ordered maps.
   | x : y : _ <- jVersion
   , x' : y' : _ <- versionBranch pandocTypesVersion
   , x == x'

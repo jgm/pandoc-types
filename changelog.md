@@ -1,16 +1,15 @@
 [1.24]
 
-  * Metadata fields now keep their order [API change].
-    The fields of `Meta` and `MetaMap` are now a
-    `MetaFields MetaValue`, which keeps the
-    fields in the order in which they were added.
+  * Metadata fields now keep their order [API change]. The fields
+    of `Meta` and `MetaMap` are now a `MetaFields MetaValue`,
+    which keeps the fields in the order in which they were added.
     `MetaFields` is an abstract type, defined in the new module
     `Text.Pandoc.MetaFields`, which exports functions for working
-    with it (`lookup`, `insert`, `alter`, `fromList`, `toList`, etc.).
-    It is currently implemented using `InsOrdHashMap` from
-    insert-ordered-containers. The JSON
-    serialization is unchanged, so external tools do not need
-    to change as a result of this API change.
+    with it (`lookup`, `insert`, `alter`, `fromList`, `toList`,
+    etc.). It is currently implemented using `InsOrdHashMap` from
+    insert-ordered-containers. The JSON serialization is
+    unchanged, so external tools do not need to change as a
+    result of this API change.
 
   * The `Semigroup` instance for `Meta`: if a field is in both, the
     value from the second still wins, but the field keeps its position
@@ -31,6 +30,16 @@
     because aeson's `Object` does not record the order of its keys.)
     `toJSONFilter` now uses `decodePandoc`.
 
+  * Decode documents one block at a time (#123, lorenzo).
+    `decodePandoc` built an `OValue` tree for the whole document,
+    converts it to an aeson `Value`, and only then parses, so the
+    document was in memory three times. Only `meta` needs the
+    order-preserving path. With this change, we walk the top-level
+    tokens instead and parse each block straight from its tokens,
+    keeping `OValue` for `meta`. Errors are reported with the same
+    messages and paths as before; the version check is shared with the
+    `FromJSON Pandoc` instance, and `pandocToValue` is no longer needed.
+
   * Depend on insert-ordered-containers.  Require aeson >= 2.2.
 
   * Add `Walkable [Inline] Inlines` and` Walkable [Block] Blocks`
@@ -42,6 +51,10 @@
     Inlines than on `[Inline]`. This is a behavior change: code that
     walks or queries `Inlines` or `Blocks` with a list function will now
     also see the top-level list.
+
+  * Don't raise incompatible version error for API 1.23 documents.
+    The 1.23 JSON format is compatible with the 1.24 format.
+    (Only difference is that maps are treated as ordered.)
 
   * Add tests for walking and querying `Many` with list functions.
 
